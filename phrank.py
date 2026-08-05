@@ -16,6 +16,7 @@ from pathlib import Path
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 REFERER = "https://www.pornhub.com/"
+YTDLP = ["uv", "run", "yt-dlp"]
 
 PROJ = Path(__file__).parent
 THUMB_DIR = PROJ / "thumbs"
@@ -39,8 +40,9 @@ def save_results(results):
 
 def fetch_video_ids(url: str, page: int) -> list[dict]:
     cmd = [
-        "yt-dlp", "--dump-json", "--flat-playlist",
+        *YTDLP, "--dump-json", "--flat-playlist",
         "--playlist-end", "50",
+        "--impersonate", "Chrome-131",
         f"{url}&page={page}" if "?" in url else f"{url}?page={page}",
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -54,14 +56,21 @@ def fetch_video_ids(url: str, page: int) -> list[dict]:
 
 def resolve_thumbnails(video_ids: list[str], batch_size: int = 10) -> list[dict]:
     out = []
+    total_batches = (len(video_ids) + batch_size - 1) // batch_size
     for i in range(0, len(video_ids), batch_size):
+        batch_num = i // batch_size + 1
         batch = video_ids[i:i + batch_size]
         urls = [f"https://www.pornhub.com/view_video.php?viewkey={vid}" for vid in batch]
-        cmd = ["yt-dlp", "--dump-json", "--skip-download", *urls]
+        print(f"    batch {batch_num}/{total_batches}...", end="", flush=True)
+        cmd = [*YTDLP, "--dump-json", "--skip-download", "--impersonate", "Chrome-131", *urls]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        for line in result.stdout.strip().split("\n"):
-            if not line:
-                continue
+        lines = [l for l in result.stdout.strip().split("\n") if l]
+        print(f" {len(lines)} ok", flush=True)
+        if result.stderr:
+            err_lines = [l for l in result.stderr.strip().split("\n") if l and "WARNING" in l]
+            for el in err_lines:
+                print(f"      {el}", flush=True)
+        for line in lines:
             d = json.loads(line)
             out.append({
                 "title": d["title"],
@@ -111,7 +120,7 @@ def score_image(path: Path) -> dict | None:
 def download_video(webpage_url: str, vid_id: str, title: str) -> Path | None:
     fname = clean_filename(title, vid_id, "%(ext)s")
     tmpl = str(VIDEO_DIR / fname)
-    cmd = ["yt-dlp", "--no-playlist", "-o", tmpl, webpage_url]
+    cmd = [*YTDLP, "--no-playlist", "--impersonate", "Chrome-131", "-o", tmpl, webpage_url]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
         print(f"  yt-dlp failed: {result.stderr.strip()[-200:]}", file=sys.stderr)
@@ -256,15 +265,14 @@ def main():
 
     results = [] if args.reset else load_results()
     processed_ids = {r["id"] for r in results if r.get("id")}
-    initial_count = len(results)
+    n_processed = len(results)
 
-    all_thumb_infos = []
     for page in range(1, args.pages + 1):
         print(f"\n--- Page {page}/{args.pages} ---")
         videos = fetch_video_ids(args.url, page)
         if not videos:
-            print("  No videos found, stopping.")
-            break
+            print("  No videos found, skipping.")
+            continue
 
         ids = [v["id"] for v in videos[:args.limit_per_page]]
         new_ids = [vid for vid in ids if vid not in processed_ids]
@@ -276,21 +284,11 @@ def main():
 
         print(f"  Resolving {len(new_ids)} thumbnails ({already} already done)...")
         page_infos = resolve_thumbnails(new_ids)
-        all_thumb_infos.extend(page_infos)
 
-    if not all_thumb_infos:
-        if not results:
-            print("No videos found across all pages.")
-            sys.exit(1)
-        print("All videos already processed.")
-        print_report(results)
-        return
-
-    total_new = len(all_thumb_infos)
-    for i, info in enumerate(all_thumb_infos):
-        vid_id = info["id"]
-        print(f"\n[{initial_count + i + 1}/{initial_count + total_new}] {info['title'][:70]}")
-        process_info(info, args, processed_ids, results)
+        for info in page_infos:
+            n_processed += 1
+            print(f"\n[{n_processed}] {info['title'][:70]}")
+            process_info(info, args, processed_ids, results)
 
     print_report(results)
 
