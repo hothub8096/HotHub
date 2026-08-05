@@ -1,0 +1,14 @@
+__pycache__/
+.venv/
+.vscode/
+.idea/
+.playwright-mcp/
+.serena/
+.DS_Store
+Thumbs.db
+thumbs/
+videos/
+faces/
+*.pth
+*.onnx
+results.json
