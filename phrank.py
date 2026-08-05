@@ -13,6 +13,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 REFERER = "https://www.pornhub.com/"
@@ -121,7 +122,11 @@ def download_video(webpage_url: str, vid_id: str, title: str) -> Path | None:
     fname = clean_filename(title, vid_id, "%(ext)s")
     tmpl = str(VIDEO_DIR / fname)
     cmd = [*YTDLP, "--no-playlist", "--impersonate", "Chrome-131", "-o", tmpl, webpage_url]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except TimeoutExpired:
+        print("  download timed out", file=sys.stderr)
+        return None
     if result.returncode != 0:
         print(f"  yt-dlp failed: {result.stderr.strip()[-200:]}", file=sys.stderr)
         return None
