@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Scrape PornHub thumbnails via yt-dlp, score each with attractiveness.py,
+"""Fetch thumbnails from any yt-dlp-supported URL, score each with attractiveness.py,
 and print a ranked table."""
 
+import argparse
 import json
-import os
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
-REFERER = "https://www.pornhub.com/"
 
 OUT_DIR = Path(__file__).parent / "thumbs"
 SCORER = Path(__file__).parent / "attractiveness.py"
@@ -33,10 +33,16 @@ def fetch_thumbnails(url: str, limit: int) -> list[dict]:
 
 
 def resolve_thumbnails(videos: list[dict]) -> list[dict]:
-    ids = [v["id"] for v in videos]
+    urls = []
+    for video in videos:
+        for key in ("webpage_url", "url", "original_url"):
+            value = video.get(key)
+            if isinstance(value, str) and value:
+                urls.append(value)
+                break
     cmd = [
         "yt-dlp", "--dump-json", "--skip-download",
-        *[f"https://www.pornhub.com/view_video.php?viewkey={vid}" for vid in ids],
+        *urls,
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     out = []
@@ -45,9 +51,10 @@ def resolve_thumbnails(videos: list[dict]) -> list[dict]:
             continue
         d = json.loads(line)
         out.append({
-            "title": d["title"],
-            "id": d["id"],
+            "title": d.get("title") or d.get("id") or "untitled",
+            "id": d.get("id") or d.get("display_id") or d["webpage_url"],
             "thumb_url": d.get("thumbnail", ""),
+            "webpage_url": d.get("webpage_url", ""),
         })
     return out
 
@@ -58,8 +65,13 @@ def clean_filename(title: str, vid_id: str) -> str:
     return f"{keep}__{vid_id}.jpg"
 
 
-def download_thumb(url: str, path: Path) -> bool:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": REFERER})
+def download_thumb(url: str, path: Path, webpage_url: str = "") -> bool:
+    headers = {"User-Agent": UA}
+    if webpage_url:
+        parts = urlsplit(webpage_url)
+        if parts.scheme and parts.netloc:
+            headers["Referer"] = f"{parts.scheme}://{parts.netloc}/"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             path.write_bytes(resp.read())
@@ -136,18 +148,12 @@ def print_table(rows: list[dict]):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(f"Usage: {sys.argv[0]} <pornhub-url> [--limit N]")
-        print("Examples:")
-        print(f"  {sys.argv[0]} https://www.pornhub.com/video?o=mv --limit 10")
-        print(f"  {sys.argv[0]} 'https://www.pornhub.com/video/search?search=latina' --limit 5")
-        sys.exit(1)
-
-    url = sys.argv[1]
-    limit = 10
-    if "--limit" in sys.argv:
-        idx = sys.argv.index("--limit")
-        limit = int(sys.argv[idx + 1])
+    parser = argparse.ArgumentParser(description="Score thumbnails from a yt-dlp-supported URL")
+    parser.add_argument("url", help="Video, playlist, channel, profile, or search URL supported by yt-dlp")
+    parser.add_argument("--limit", type=int, default=10, help="Maximum entries to process (default 10)")
+    args = parser.parse_args()
+    url = args.url
+    limit = args.limit
 
     print(f"Fetching up to {limit} videos from playlist...")
     videos = fetch_thumbnails(url, limit)
@@ -175,7 +181,7 @@ def main():
             print(f"  cached: {fname}")
         else:
             print(f"  downloading thumbnail...")
-            if not download_thumb(info["thumb_url"], out_path):
+            if not download_thumb(info["thumb_url"], out_path, info["webpage_url"]):
                 rows.append({"title": info["title"], "filename": fname, "rating": None})
                 continue
 

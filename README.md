@@ -1,18 +1,8 @@
 # HotHub
 
-Enterprise-grade pornography triage for the single-user environment.
+Thumbnail ranking and selective video downloading for the single-user environment.
 
-HotHub scrapes PornHub listings, scores faces in video thumbnails, and optionally downloads videos above a configured score. This replaces an inefficient manual process with an inefficient GPU process.
-
-## Warning
-
-This program accesses an adult website and can download explicit material.
-
-- Adults only.
-- Check local law and site terms.
-- Do not run this on a corporate network unless you enjoy meetings with people who say "policy framework."
-- Exclude `videos/` from backups. Your disaster-recovery plan does not require this data.
-- If you run it in production, you must first explain what "production" means here.
+HotHub reads video, playlist, channel, profile, and search URLs supported by `yt-dlp`, scores faces in their thumbnails, and optionally downloads videos above a configured score. This replaces an inefficient manual process with an inefficient GPU process.
 
 ## How it works
 
@@ -21,7 +11,7 @@ This program accesses an adult website and can download explicit material.
 3. OpenCV finds the largest face and extracts 68 landmarks.
 4. A ResNet-18 model trained on SCUT-FBP5500 assigns an attractiveness score.
 5. Scores are converted from the model's 1–5 scale to 0–10.
-6. `phrank.py` downloads videos that meet the configured threshold, unless `--dry-run` is set. This is called governance.
+6. `rank.py` downloads videos that meet the configured threshold, unless `--dry-run` is set. This is called governance.
 
 Faces with child-like proportions are not scored. This check is a heuristic, not age verification.
 
@@ -64,19 +54,18 @@ uv run python attractiveness.py image.jpg --verbose
 
 ```bash
 uv run python thumbrank.py \
-  'https://www.pornhub.com/video?o=mv' \
+  '<supported-url>' \
   --limit 10
 ```
 
-### Process multiple pages
+### Process a collection
 
 Start with a dry run. You will ignore this advice later, but it must be documented:
 
 ```bash
-uv run python phrank.py \
-  'https://www.pornhub.com/video?o=mv' \
-  --pages 2 \
-  --limit-per-page 20 \
+uv run python rank.py \
+  '<playlist-or-profile-url>' \
+  --limit 40 \
   --min-score 7.0 \
   --dry-run
 ```
@@ -84,19 +73,18 @@ uv run python phrank.py \
 Remove `--dry-run` to convert scoring errors into disk-usage errors:
 
 ```bash
-uv run python phrank.py \
-  'https://www.pornhub.com/video?o=mv' \
-  --pages 2 \
-  --limit-per-page 20 \
+uv run python rank.py \
+  '<playlist-or-profile-url>' \
+  --limit 40 \
   --min-score 7.0
 ```
 
-Search URLs are also accepted:
+Single-video, playlist, channel, profile, and search URLs are accepted when the installed version of `yt-dlp` supports them:
 
 ```bash
-uv run python phrank.py \
-  'https://www.pornhub.com/video/search?search=your+search' \
-  --pages 3 \
+uv run python rank.py \
+  '<supported-url>' \
+  --limit 100 \
   --min-score 7.5 \
   --dry-run
 ```
@@ -104,7 +92,7 @@ uv run python phrank.py \
 Previous results are loaded from `results.json`. Use `--reset` to start again:
 
 ```bash
-uv run python phrank.py '<listing-url>' --pages 1 --dry-run --reset
+uv run python rank.py '<supported-url>' --limit 50 --dry-run --reset
 ```
 
 `--reset` ignores the results file. It does not remove old thumbnails or videos. State management is not absolution.
@@ -115,7 +103,7 @@ uv run python phrank.py '<listing-url>' --pages 1 --dry-run --reset
 | --- | --- |
 | `attractiveness.py` | Detects, aligns, checks, and scores faces. HR, but automated. |
 | `thumbrank.py` | Ranks a small batch of thumbnails without creating a storage incident. |
-| `phrank.py` | Runs the multi-page pipeline and creates the storage incident. |
+| `rank.py` | Ranks a collection and downloads videos above the configured threshold. |
 | `download_faces.py` | Downloads synthetic faces for testing. Test data with no legal department. |
 | `lbfmodel.yaml` | OpenCV facial-landmark model. 54 MB of YAML, as nature intended. |
 | `thumbs/` | Cached thumbnails. |

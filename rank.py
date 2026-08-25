@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Scrape multiple pages of PornHub, score thumbnails, download top-rated videos.
+"""Score thumbnails from any yt-dlp-supported URL and download top-rated videos.
 
 Usage:
-    uv run python phrank.py <pornhub-url> --pages N [--min-score 7] [--limit-per-page M]
-    uv run python phrank.py 'https://www.pornhub.com/video?o=mv' --pages 3 --min-score 7.0
-    uv run python phrank.py 'https://www.pornhub.com/video/search?search=latina' --pages 2 --min-score 6.5 --limit-per-page 20
+    uv run python rank.py <url> [--limit N] [--min-score 7]
 """
 
 import argparse
@@ -12,11 +10,11 @@ import json
 import subprocess
 import sys
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 from subprocess import TimeoutExpired
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
-REFERER = "https://www.pornhub.com/"
 YTDLP = ["uv", "run", "yt-dlp"]
 
 PROJ = Path(__file__).parent
@@ -39,12 +37,12 @@ def save_results(results):
     RESULTS_FILE.write_text(json.dumps(results, indent=2))
 
 
-def fetch_video_ids(url: str, page: int) -> list[dict]:
+def fetch_entries(url: str, limit: int) -> list[dict]:
     cmd = [
         *YTDLP, "--dump-json", "--flat-playlist",
-        "--playlist-end", "50",
+        "--playlist-end", str(limit),
         "--impersonate", "Chrome-131",
-        f"{url}&page={page}" if "?" in url else f"{url}?page={page}",
+        url,
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     videos = []
@@ -55,15 +53,24 @@ def fetch_video_ids(url: str, page: int) -> list[dict]:
     return videos
 
 
-def resolve_thumbnails(video_ids: list[str], batch_size: int = 10) -> list[dict]:
+def entry_url(entry: dict) -> str | None:
+    """Return the most useful URL exposed by a flat-playlist entry."""
+    for key in ("webpage_url", "url", "original_url"):
+        value = entry.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def resolve_thumbnails(entries: list[dict], batch_size: int = 10) -> list[dict]:
     out = []
-    total_batches = (len(video_ids) + batch_size - 1) // batch_size
-    for i in range(0, len(video_ids), batch_size):
+    urls = [url for entry in entries if (url := entry_url(entry))]
+    total_batches = (len(urls) + batch_size - 1) // batch_size
+    for i in range(0, len(urls), batch_size):
         batch_num = i // batch_size + 1
-        batch = video_ids[i:i + batch_size]
-        urls = [f"https://www.pornhub.com/view_video.php?viewkey={vid}" for vid in batch]
+        batch = urls[i:i + batch_size]
         print(f"    batch {batch_num}/{total_batches}...", end="", flush=True)
-        cmd = [*YTDLP, "--dump-json", "--skip-download", "--impersonate", "Chrome-131", *urls]
+        cmd = [*YTDLP, "--dump-json", "--skip-download", "--impersonate", "Chrome-131", *batch]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         lines = [l for l in result.stdout.strip().split("\n") if l]
         print(f" {len(lines)} ok", flush=True)
@@ -74,8 +81,8 @@ def resolve_thumbnails(video_ids: list[str], batch_size: int = 10) -> list[dict]
         for line in lines:
             d = json.loads(line)
             out.append({
-                "title": d["title"],
-                "id": d["id"],
+                "title": d.get("title") or d.get("id") or "untitled",
+                "id": d.get("id") or d.get("display_id") or d["webpage_url"],
                 "thumb_url": d.get("thumbnail", ""),
                 "webpage_url": d.get("webpage_url", ""),
             })
@@ -88,8 +95,13 @@ def clean_filename(title: str, vid_id: str, ext: str) -> str:
     return f"{keep}__{vid_id}.{ext}"
 
 
-def download_url(url: str, path: Path) -> bool:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": REFERER})
+def download_url(url: str, path: Path, webpage_url: str = "") -> bool:
+    headers = {"User-Agent": UA}
+    if webpage_url:
+        parts = urlsplit(webpage_url)
+        if parts.scheme and parts.netloc:
+            headers["Referer"] = f"{parts.scheme}://{parts.netloc}/"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             path.write_bytes(resp.read())
@@ -211,7 +223,7 @@ def process_info(info, args, processed_ids, results):
     if thumb_path.exists():
         print(f"  thumb cached")
     else:
-        if not download_url(info["thumb_url"], thumb_path):
+        if not download_url(info["thumb_url"], thumb_path, info["webpage_url"]):
             results.append({"id": vid_id, "title": info["title"], "error": "download fail"})
             save_results(results)
             return
@@ -255,12 +267,11 @@ def process_info(info, args, processed_ids, results):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Scrape PornHub, score thumbnails, download top-rated videos",
+        description="Score thumbnails from a yt-dlp-supported URL and download top-rated videos",
     )
-    parser.add_argument("url", help="PornHub playlist/search URL")
-    parser.add_argument("--pages", type=int, default=1, help="Pages to scrape")
+    parser.add_argument("url", help="Video, playlist, channel, profile, or search URL supported by yt-dlp")
+    parser.add_argument("--limit", type=int, default=50, help="Maximum entries to process (default 50)")
     parser.add_argument("--min-score", type=float, default=7.0, help="Minimum score to download (default 7)")
-    parser.add_argument("--limit-per-page", type=int, default=50, help="Videos per page (default 50)")
     parser.add_argument("--dry-run", action="store_true", help="Score only, skip downloads")
     parser.add_argument("--reset", action="store_true", help="Ignore saved results, start fresh")
     args = parser.parse_args()
@@ -272,28 +283,25 @@ def main():
     processed_ids = {r["id"] for r in results if r.get("id")}
     n_processed = len(results)
 
-    for page in range(1, args.pages + 1):
-        print(f"\n--- Page {page}/{args.pages} ---")
-        videos = fetch_video_ids(args.url, page)
-        if not videos:
-            print("  No videos found, skipping.")
-            continue
+    entries = fetch_entries(args.url, args.limit)
+    if not entries:
+        print("No videos found.")
+        print_report(results)
+        return
 
-        ids = [v["id"] for v in videos[:args.limit_per_page]]
-        new_ids = [vid for vid in ids if vid not in processed_ids]
-        already = len(ids) - len(new_ids)
+    new_entries = [entry for entry in entries if entry.get("id") not in processed_ids]
+    already = len(entries) - len(new_entries)
+    if not new_entries:
+        print(f"All {len(entries)} videos already processed.")
+        print_report(results)
+        return
 
-        if not new_ids:
-            print(f"  All {len(ids)} videos already processed, skipping.")
-            continue
-
-        print(f"  Resolving {len(new_ids)} thumbnails ({already} already done)...")
-        page_infos = resolve_thumbnails(new_ids)
-
-        for info in page_infos:
-            n_processed += 1
-            print(f"\n[{n_processed}] {info['title'][:70]}")
-            process_info(info, args, processed_ids, results)
+    print(f"Resolving {len(new_entries)} thumbnails ({already} already done)...")
+    infos = resolve_thumbnails(new_entries)
+    for info in infos:
+        n_processed += 1
+        print(f"\n[{n_processed}] {info['title'][:70]}")
+        process_info(info, args, processed_ids, results)
 
     print_report(results)
 
